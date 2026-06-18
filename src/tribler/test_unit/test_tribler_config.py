@@ -78,3 +78,13 @@ class TestTriblerConfigManager(TestBase):
         config = TriblerConfigManager()
 
         self.assertEqual(False, config.get("tunnel_community/exitnode_enabled"))
+
+    def test_exit_flag_defaults(self) -> None:
+        """
+        Test the per-protocol exit flag defaults (BT on, IPv8 on, HTTP off).
+        """
+        config = TriblerConfigManager()
+
+        self.assertEqual(True, config.get("tunnel_community/exit_bt"))
+        self.assertEqual(True, config.get("tunnel_community/exit_ipv8"))
+        self.assertEqual(False, config.get("tunnel_community/exit_http"))
