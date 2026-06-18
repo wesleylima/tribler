@@ -14,7 +14,6 @@ from ipv8.messaging.anonymization.tunnel import (
     PEER_FLAG_EXIT_IPV8,
     Circuit,
 )
-from tribler.core.tunnel.community import PEER_FLAG_EXIT_HTTP
 from ipv8.messaging.serialization import ADDRESS_TYPE_IPV4
 from ipv8.peer import Peer
 from ipv8.test.base import TestBase
@@ -27,7 +26,7 @@ from ipv8.util import succeed
 
 from tribler.core.libtorrent.download_manager.download_state import DownloadStatus
 from tribler.core.notifier import Notifier
-from tribler.core.tunnel.community import TriblerTunnelCommunity, TriblerTunnelSettings
+from tribler.core.tunnel.community import PEER_FLAG_EXIT_HTTP, TriblerTunnelCommunity, TriblerTunnelSettings
 
 if TYPE_CHECKING:
     from ipv8.community import CommunitySettings
