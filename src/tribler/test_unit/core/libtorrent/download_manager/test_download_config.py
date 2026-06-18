@@ -4,6 +4,7 @@ from unittest.mock import Mock, mock_open, patch
 from ipv8.test.base import TestBase
 
 from tribler.core.libtorrent.download_manager.download_config import DownloadConfig
+from tribler.test_unit.mocks import MockTriblerConfigManager
 
 
 class TestDownloadConfig(TestBase):
@@ -104,3 +105,27 @@ class TestDownloadConfig(TestBase):
         self.download_config.set_seeding_ratio(None)
 
         self.assertIsNone(self.download_config.get_seeding_ratio())
+
+    def test_from_defaults_anonymity_disabled_is_zero_hops(self) -> None:
+        """
+        Test that disabling anonymity forces hops to 0 (the VPN-only direct path).
+        """
+        config = MockTriblerConfigManager()
+        config.set("libtorrent/download_defaults/anonymity_enabled", False)
+        config.set("libtorrent/download_defaults/number_hops", 3)
+
+        dl_config = DownloadConfig.from_defaults(config)
+
+        self.assertEqual(0, dl_config.get_hops())
+
+    def test_from_defaults_anonymity_enabled_uses_number_hops(self) -> None:
+        """
+        Test that with anonymity enabled the configured hop count is honored.
+        """
+        config = MockTriblerConfigManager()
+        config.set("libtorrent/download_defaults/anonymity_enabled", True)
+        config.set("libtorrent/download_defaults/number_hops", 2)
+
+        dl_config = DownloadConfig.from_defaults(config)
+
+        self.assertEqual(2, dl_config.get_hops())
