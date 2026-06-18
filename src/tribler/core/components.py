@@ -300,6 +300,7 @@ class TunnelComponent(BaseLauncher["TriblerTunnelCommunity"]):
         out["download_manager"] = session.download_manager
         out["min_circuits"] = session.config.get("tunnel_community/min_circuits")
         out["max_circuits"] = session.config.get("tunnel_community/max_circuits")
+        out["exitnode_enabled"] = session.config.get("tunnel_community/exitnode_enabled")
         out["default_hops"] = session.config.get("libtorrent/download_defaults/number_hops")
         out["dht_provider"] = (DHTCommunityProvider(community, 0) # 0 is unused, requires changes in IPv8.
                                if session.ipv8.get_overlay(DHTDiscoveryCommunity) else None)

@@ -70,3 +70,11 @@ class TestTriblerConfigManager(TestBase):
         config = TriblerConfigManager()
 
         self.assertEqual("", config.get("libtorrent/outgoing_interface"))
+
+    def test_exitnode_enabled_default(self) -> None:
+        """
+        Test that tunnel_community/exitnode_enabled defaults to False.
+        """
+        config = TriblerConfigManager()
+
+        self.assertEqual(False, config.get("tunnel_community/exitnode_enabled"))
