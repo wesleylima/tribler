@@ -11,8 +11,10 @@ from ipv8.messaging.anonymization.tunnel import (
     CIRCUIT_TYPE_IP_SEEDER,
     CIRCUIT_TYPE_RP_DOWNLOADER,
     PEER_FLAG_EXIT_BT,
+    PEER_FLAG_EXIT_IPV8,
     Circuit,
 )
+from tribler.core.tunnel.community import PEER_FLAG_EXIT_HTTP
 from ipv8.messaging.serialization import ADDRESS_TYPE_IPV4
 from ipv8.peer import Peer
 from ipv8.test.base import TestBase
@@ -323,3 +325,41 @@ class TestTriblerTunnelCommunity(TestBase[TriblerTunnelCommunity]):
         Test if we can join a circuit.
         """
         self.assertTrue(await self.overlay(0).should_join_circuit(create_payload=Mock(), previous_node_address=Mock()))
+
+    def _build_overlay(self, **flags: bool) -> TriblerTunnelCommunity:
+        config = TriblerTunnelSettings(remove_tunnel_delay=0, max_circuits=1, socks_servers=[], notifier=Notifier(),
+                                       exitnode_cache=None, download_manager=None, exitnode_enabled=True, **flags)
+        mock_ipv8 = MockIPv8("curve25519", TriblerTunnelCommunity, config)
+        self.nodes.append(mock_ipv8)
+        mock_ipv8.overlay.cancel_all_pending_tasks()
+        return mock_ipv8.overlay
+
+    def test_exit_flags_default_bt_and_ipv8(self) -> None:
+        """
+        Test that with exitnode enabled and default flags, BT and IPv8 are advertised but HTTP is not.
+        """
+        overlay = self._build_overlay()
+
+        self.assertIn(PEER_FLAG_EXIT_BT, overlay.settings.peer_flags)
+        self.assertIn(PEER_FLAG_EXIT_IPV8, overlay.settings.peer_flags)
+        self.assertNotIn(PEER_FLAG_EXIT_HTTP, overlay.settings.peer_flags)
+
+    def test_exit_flags_only_bt(self) -> None:
+        """
+        Test that disabling IPv8/HTTP exit leaves only the BT exit flag.
+        """
+        overlay = self._build_overlay(exit_bt=True, exit_ipv8=False, exit_http=False)
+
+        self.assertIn(PEER_FLAG_EXIT_BT, overlay.settings.peer_flags)
+        self.assertNotIn(PEER_FLAG_EXIT_IPV8, overlay.settings.peer_flags)
+        self.assertNotIn(PEER_FLAG_EXIT_HTTP, overlay.settings.peer_flags)
+
+    def test_exit_flags_http_enabled(self) -> None:
+        """
+        Test that enabling HTTP exit adds the HTTP flag.
+        """
+        overlay = self._build_overlay(exit_bt=False, exit_ipv8=False, exit_http=True)
+
+        self.assertIn(PEER_FLAG_EXIT_HTTP, overlay.settings.peer_flags)
+        self.assertNotIn(PEER_FLAG_EXIT_BT, overlay.settings.peer_flags)
+        self.assertNotIn(PEER_FLAG_EXIT_IPV8, overlay.settings.peer_flags)
