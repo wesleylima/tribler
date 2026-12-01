@@ -908,6 +908,8 @@ class TestDownloadManager(TestBase):
         """
         Test that the hops==0 session pins outgoing_interfaces from libtorrent/outgoing_interface.
         """
+        self.addCleanup(self.manager.config.set, "libtorrent/outgoing_interface", "")
+        self.addCleanup(self.manager.config.set, "libtorrent/listen_interface", "0.0.0.0")
         self.manager.config.set("libtorrent/outgoing_interface", "wg0")
         self.manager.config.set("libtorrent/listen_interface", "0.0.0.0")
         captured = {}
@@ -928,6 +930,12 @@ class TestDownloadManager(TestBase):
         """
         Test that an empty outgoing_interface falls back to listen_interface.
         """
+        # NOTE: TriblerConfigManager has no deep-copy on load; when no config file
+        # exists, self.configuration IS the shared module-level DEFAULT_CONFIG, so
+        # set() here would leak the test value into every later test's defaults.
+        # Reset what we touched, exactly as we touched it.
+        self.addCleanup(self.manager.config.set, "libtorrent/outgoing_interface", "")
+        self.addCleanup(self.manager.config.set, "libtorrent/listen_interface", "0.0.0.0")
         self.manager.config.set("libtorrent/outgoing_interface", "")
         self.manager.config.set("libtorrent/listen_interface", "wg0")
         captured = {}
