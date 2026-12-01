@@ -78,18 +78,6 @@ class MetainfoLookupResult(TypedDict):
     leechers: int
 
 
-def encode_atp(atp: dict) -> dict:
-    """
-    Encode the "Add Torrent Params" dictionary to only include bytes, instead of strings and Paths.
-    """
-    for k, v in atp.items():
-        if isinstance(v, str):
-            atp[k] = v.encode()
-        elif isinstance(v, Path):
-            atp[k] = str(v)
-    return atp
-
-
 def upgrade_checkpoint(config: DownloadConfig) -> None:
     """
     Upgrade checkpoint and write it to disk.
@@ -158,12 +146,6 @@ class DownloadManager(TaskManager):
         for session in self.ltsessions.values():
             if session.done():
                 session.result().post_session_stats()
-
-    def is_shutting_down(self) -> bool:
-        """
-        Whether the download manager is currently shutting down.
-        """
-        return self._shutdown
 
     async def _check_dht_ready(self, hops: int, timeout: int, min_dht_peers: int = 60) -> None:
         """
@@ -343,14 +325,21 @@ class DownloadManager(TaskManager):
 
         libtorrent_if = self.config.get("libtorrent/listen_interface")
         libtorrent_port = self.config.get("libtorrent/port")
-        logger.info("Libtorrent ip+port set to %s:%d", libtorrent_if, libtorrent_port)
+        libtorrent_if_v6 = self.config.get("libtorrent/listen_interface_v6")
+        libtorrent_port_v6 = self.config.get("libtorrent/port_v6")
+        logger.info("Libtorrent ip+port set to %s:%d %s:%d",
+                    libtorrent_if, libtorrent_port, libtorrent_if_v6, libtorrent_port_v6)
         if hops == 0:
             settings["user_agent"] = "Tribler/" + VERSION_SUBDIR
             enable_utp = self.config.get("libtorrent/utp")
             settings["enable_outgoing_utp"] = enable_utp
             settings["enable_incoming_utp"] = enable_utp
             settings["prefer_rc4"] = True
-            settings["listen_interfaces"] = f"{libtorrent_if}:{libtorrent_port or 6881}"
+            settings["listen_interfaces"] = ",".join([
+                f"{iff}:{port or 6881}"
+                for iff, port in [(libtorrent_if, libtorrent_port), (libtorrent_if_v6, libtorrent_port_v6)]
+                if iff
+            ])
             settings["outgoing_interfaces"] = self.config.get("libtorrent/outgoing_interface") or libtorrent_if
         else:
             settings["enable_outgoing_utp"] = True
@@ -476,7 +465,8 @@ class DownloadManager(TaskManager):
         if alert_type in ["tracker_reply_alert", "tracker_warning_alert", "tracker_error_alert"]:
             handle = cast("lt.tracker_alert", alert).handle
             infohash = best_info_hash(handle.info_hashes(), handle.info_hash())
-            self.downloads[infohash].process_alert(cast("lt.tracker_alert", alert), alert_type)
+            if infohash in self.downloads:
+                self.downloads[infohash].process_alert(cast("lt.tracker_alert", alert), alert_type)
 
         infohash = (best_info_hash(alert.params.info_hashes, alert.params.info_hash) if hasattr(alert, "params")
                     else (
@@ -758,6 +748,12 @@ class DownloadManager(TaskManager):
         atp.download_limit = download.config.get_download_limit()
         if download.config.get_upload_mode():
             atp.flags |= lt.torrent_flags.upload_mode
+        atp.flags |= lt.torrent_flags.auto_managed  # This should be true by default, but just to be safe.
+        if not download.config.get_auto_managed():
+            atp.flags -= lt.torrent_flags.auto_managed
+        if atp.renamed_files and atp.ti is not None:
+            for idx, name in atp.renamed_files.items():
+                atp.ti.files().rename_file(idx, name)
 
         if infohash in self.metainfo_requests and self.metainfo_requests[infohash].download != download:
             logger.info("Cancelling metainfo request(s) for infohash:%s", hexlify(infohash))
@@ -806,15 +802,6 @@ class DownloadManager(TaskManager):
         # Ensure the update_subscribe flag is set. This may not be the case when updating the hop count.
         atp.flags |= lt.torrent_flags.update_subscribe
         ltsession.async_add_torrent(atp)
-
-    def get_libtorrent_version(self) -> str:
-        """
-        Get the libtorrent version.
-        """
-        try:
-            return lt.__version__
-        except AttributeError:
-            return lt.version
 
     def set_session_settings(self, lt_session: lt.session, new_settings: lt.settings_pack) -> None:
         """
@@ -1123,7 +1110,7 @@ class DownloadManager(TaskManager):
                     self._logger.exception("Failed to read legacy metainfo from checkpoint file %s", filename)
                     return None
             else:
-                self._logger.exception("Could not open checkpoint file %s, missing resumedata.", filename)
+                self._logger.error("Could not open checkpoint file %s, missing resumedata.", filename)
                 return None
         # At this point we can start, but we might be missing out on legacy info: try to inject it.
         if resumedata.ti is None and "metainfo" in config.config["state"]:
@@ -1153,7 +1140,7 @@ class DownloadManager(TaskManager):
         # Replace the following line with ``resumedata = config.get_engineresumedata()`` to drop legacy
         resumedata = self.load_legacy_checkpoint(config.get_engineresumedata(), config, str(filename))
         if resumedata is None:
-            self._logger.exception("Could not open checkpoint file %s, missing resumedata.", filename)
+            self._logger.error("Could not open checkpoint file %s, missing resumedata.", filename)
             return False
         resumedata.flags |= int(lt.torrent_flags.no_verify_files)
 

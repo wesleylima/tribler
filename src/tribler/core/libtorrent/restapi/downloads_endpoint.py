@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from asyncio import get_event_loop, shield
+from asyncio import get_event_loop, shield, to_thread
 from binascii import hexlify, unhexlify
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, cast
@@ -12,8 +12,8 @@ from aiohttp import web
 from aiohttp.web_exceptions import HTTPPartialContent, HTTPRequestRangeNotSatisfiable
 from aiohttp.web_response import StreamResponse
 from aiohttp_apispec import docs, json_schema
-from ipv8.messaging.anonymization.tunnel import PEER_FLAG_EXIT_BT
 from ipv8.REST.schema import schema
+from ipv8_rust_tunnels import TranscodeServer
 from marshmallow.fields import Boolean, Float, Integer, List, String
 
 from tribler.core.libtorrent.download_manager.download_config import DownloadConfig, PostHandleOp
@@ -55,6 +55,7 @@ class JSONFilesInfo(TypedDict):
     name: str
     size: int
     included: bool
+    priority: int
     progress: float
 
 
@@ -72,20 +73,94 @@ class DownloadsEndpoint(RESTEndpoint):
         Create a new endpoint to query the status of downloads.
         """
         super().__init__()
+        self.unhandled_cli_log: list[str] = []
         self.download_manager = download_manager
         self.tunnel_community = tunnel_community
+        self.transcoder: TranscodeServer | None = None
         self.app.add_routes([
             web.get("", self.get_downloads),
             web.put("", self.add_download),
+            web.get("/clierrors", self.get_unhandled_cli),
             web.delete("/{infohash}", self.delete_download),
             web.patch("/{infohash}", self.update_download),
             web.get("/{infohash}/torrent", self.get_torrent),
             web.put("/{infohash}/trackers", self.add_tracker),
+            web.put("/{infohash}/default_trackers", self.add_default_trackers),
             web.delete("/{infohash}/trackers", self.remove_tracker),
             web.put("/{infohash}/tracker_force_announce", self.tracker_force_announce),
             web.get("/{infohash}/files", self.get_files),
-            web.get("/{infohash}/stream/{fileindex}", self.stream, allow_head=False)
+            web.put("/{infohash}/rename/{fileindex}", self.rename_file),
+            web.get("/{infohash}/stream/{fileindex}", self.stream),
+            web.get("/{infohash}/transcode/{fileindex}", self.transcode),
+            web.get("/{infohash}/metadata/{fileindex}", self.get_metadata),
         ])
+
+    async def get_transcoder(self, request: web.Request) -> TranscodeServer:
+        """
+        Get the current TranscodeServer instance or create one if needed.
+        """
+        if self.transcoder is None:
+            self.transcoder = TranscodeServer(f"{request.url.scheme}://{request.url.host}:{request.url.port}")
+            await to_thread(self.transcoder.start_server, 0)
+        return self.transcoder
+
+    async def get_metadata(self, request: web.Request) -> RESTResponse:
+        """
+        Get the metadata for given multimedia file.
+        """
+        transcoder = await self.get_transcoder(request)
+        infohash = request.match_info["infohash"]
+        fileindex = request.match_info["fileindex"]
+        query = f"?{request.query_string}" if request.query_string else ""
+
+        stream_url = (
+            f"http://{request.url.host_port_subcomponent}"
+            f"/api/downloads/{infohash}/stream/{fileindex}{query}"
+        )
+
+        metadata = await to_thread(transcoder.get_metadata, stream_url)
+        return RESTResponse(metadata.to_json())
+
+    async def transcode(self, request: web.Request) -> web.StreamResponse:
+        """
+        Transcode a download stream.
+        """
+        transcoder = await self.get_transcoder(request)
+
+        infohash = request.match_info["infohash"]
+        fileindex = request.match_info["fileindex"]
+        query = f"?{request.query_string}" if request.query_string else ""
+
+        stream_url = (
+            f"http://{request.url.host_port_subcomponent}"
+            f"/api/downloads/{infohash}/stream/{fileindex}{query}"
+        )
+        # The stream endpoint already runs on the mainthread, so getting the
+        # metadata needs to run on a separate thread, or we'll deadlock.
+        metadata = await to_thread(transcoder.get_metadata, stream_url)
+
+        raw_video = request.query.get("video_codecs", "")
+        raw_audio = request.query.get("audio_codecs", "")
+
+        video_codecs = [c.strip() for c in raw_video.split(",") if c.strip()]
+        audio_codecs = [c.strip() for c in raw_audio.split(",") if c.strip()]
+
+        video_supported = (
+                not metadata.has_video
+                or metadata.video_codec.lower() in video_codecs
+        )
+        audio_supported = (
+                not metadata.has_audio
+                or metadata.audio_codec.lower() in audio_codecs
+        )
+
+        if not video_supported or not audio_supported:
+            base_url = f"http://{request.url.host}:{transcoder.get_port()}"
+            transcoder_url = base_url + f"/api/downloads/{infohash}/stream/{fileindex}{query}"
+            logger.info("Transcoding needed, redirecting to %s", transcoder_url)
+            return web.HTTPTemporaryRedirect(location=transcoder_url)
+        logger.info("Transcoding not needed, redirecting to %s", stream_url)
+        return web.HTTPTemporaryRedirect(location=stream_url)
 
     @staticmethod
     def return_404(message: str = "this download does not exist") -> RESTResponse:
@@ -157,6 +232,7 @@ class DownloadsEndpoint(RESTEndpoint):
                     name=str(fn.as_posix()),
                     size=size,
                     included=(selected_files is None or file_index in selected_files),
+                    priority=download.get_file_priority(file_index),
                     progress= files_completion.get(fn, 0.0),
                 )
             )
@@ -346,7 +422,7 @@ class DownloadsEndpoint(RESTEndpoint):
                     info["availability"] = state.get_availability()
 
             result.append(info)
-        return RESTResponse({"downloads": result, "checkpoints": checkpoints})
+        return RESTResponse({"downloads": result, "checkpoints": checkpoints, "clierrors": len(self.unhandled_cli_log)})
 
     def _post_handle_events(self, download: Download) -> None:
         """
@@ -363,6 +439,16 @@ class DownloadsEndpoint(RESTEndpoint):
             schedule_post_handle = True
         if schedule_post_handle:
             download.schedule_post_handle_ops()
+
+    def _add_err(self, error: str, cli: bool) -> str:
+        """
+        Wrap download addition error messages. Adds the error to the "unseen errors due to CLI mode"-log when in CLI
+        mode. Returns the input message for convenience.
+        """
+        if cli:
+            self.unhandled_cli_log.insert(0, error)
+            self.unhandled_cli_log = self.unhandled_cli_log[:100]
+        return error
 
     @docs(
         tags=["Libtorrent"],
@@ -406,8 +492,8 @@ class DownloadsEndpoint(RESTEndpoint):
         "anon_hops": (Integer, "Number of hops for the anonymous download. No hops is equivalent to a plain download"),
         "safe_seeding": (Boolean, "Whether the seeding of the download should be anonymous or not"),
         "destination": (String, "The download destination path of the torrent"),
-        "uri*": (String, "The URI of the torrent file that should be downloaded. This URI can either represent a file "
-                         "location, a magnet link or a HTTP(S) url."),
+        "uri*": (String, ("The URI of the torrent file that should be downloaded. This URI can either represent a file "
+                          "location, a magnet link or a HTTP(S) url.")),
         "cli": (Boolean, "This was invoked from CLI, we might still need to ask user permission/settings.")
     }))
     async def add_download(self, request: Request) -> RESTResponse:  # noqa: C901, PLR0912
@@ -417,6 +503,7 @@ class DownloadsEndpoint(RESTEndpoint):
         tdef = uri = None
         if request.content_type == "applications/x-bittorrent":
             params: dict[str, str | int | list[int]] = {}
+            cli = not not params.get("cli", False)  # noqa: SIM208
             for k, v in request.query.items():
                 if k == "anon_hops":
                     params[k] = int(v)
@@ -434,19 +521,21 @@ class DownloadsEndpoint(RESTEndpoint):
                     params["selected_files"] = packed_selected_files
                 tdef = TorrentDef.load_from_memory(lt.bencode(metainfo))
             except Exception as e:
-                return RESTResponse({"error": {"handled": True, "message": f"corrupt torrent file ({e!s})"}},
+                return RESTResponse({"error": {"handled": True,
+                                               "message": self._add_err(f"corrupt torrent file ({e!s})", cli)}},
                                     status=HTTP_INTERNAL_SERVER_ERROR)
         else:
             params = await request.json()
+            cli = not not params.get("cli", False)  # noqa: SIM208
             uri = params.get("uri")
             if not uri:
                 return RESTResponse({"error": {
                                         "handled": True,
-                                        "message": "uri parameter missing"
+                                        "message": self._add_err("uri parameter missing", cli)
                                     }}, status=HTTP_BAD_REQUEST)
 
         ask_download = self.download_manager.config.get("libtorrent/ask_download_settings")
-        if uri and params.get("cli") and ask_download:
+        if uri and cli and ask_download:
             self.download_manager.notifier.notify(Notification.ask_add_download, uri=uri)
             return RESTResponse({"started": False, "infohash": ""})
 
@@ -454,7 +543,7 @@ class DownloadsEndpoint(RESTEndpoint):
         if error:
             return RESTResponse({"error": {
                                     "handled": True,
-                                    "message": error
+                                    "message": self._add_err(error, cli)
                                 }}, status=HTTP_BAD_REQUEST)
 
         try:
@@ -468,7 +557,7 @@ class DownloadsEndpoint(RESTEndpoint):
         except Exception as e:
             return RESTResponse({"error": {
                                     "handled": True,
-                                    "message": str(e)
+                                    "message": self._add_err(str(e), cli)
                                 }}, status=HTTP_INTERNAL_SERVER_ERROR)
 
         return RESTResponse({"started": True, "infohash": hexlify(download.get_def().infohash).decode()})
@@ -537,14 +626,14 @@ class DownloadsEndpoint(RESTEndpoint):
     @json_schema(schema(UpdateDownloadRequest={
         "state": (String, "State parameter to be passed to modify the state of the download (resume/stop/recheck)"),
         "selected_files": (List(Integer), "File indexes to be included in the download"),
-        "anon_hops": (Integer, "The anonymity of a download can be changed at runtime by passing the anon_hops "
-                               "parameter, however, this must be the only parameter in this request."),
+        "anon_hops": (Integer, ("The anonymity of a download can be changed at runtime by passing the anon_hops "
+                                "parameter, however, this must be the only parameter in this request.")),
         "upload_limit": (Integer, "Upload limit in bytes/s."),
         "download_limit": (Integer, "Download limit in bytes/s."),
         "seeding_ratio": (Float, "Individual seeding ratio."),
         "seeding_ratio_default": (Boolean, "Reset seeding ratio to default."),
-        "queue_position": (String, "Change the position of the download in the queue. "
-                                   "Possible values are queue_up/queue_top/queue_down/queue_bottom."),
+        "queue_position": (String, ("Change the position of the download in the queue. "
+                                    "Possible values are queue_up/queue_top/queue_down/queue_bottom.")),
         "auto_managed": (Boolean, "Set the auto managed flag.")
     }))
     async def update_download(self, request: Request) -> RESTResponse:  # noqa: C901, PLR0912, PLR0915, PLR0911
@@ -580,6 +669,19 @@ class DownloadsEndpoint(RESTEndpoint):
                                         "message": "index out of range"
                                     }}, status=HTTP_BAD_REQUEST)
             download.set_selected_files(selected_files_list)
+
+        if "file_priority" in parameters:
+            file_index, priority = parameters["file_priority"]
+            max_index = max(download.tdef.get_file_indices())
+            if file_index < 0 or file_index > max_index:
+                return RESTResponse({"error": {"handled": True,"message": "index out of range"}},
+                                    status=HTTP_BAD_REQUEST)
+            if priority < 0 or priority > 7:
+                return RESTResponse({"error": {"handled": True,"message": "file priority out of range"}},
+                                    status=HTTP_BAD_REQUEST)
+            download.tdef.atp.file_priorities = [priority if i == file_index else p
+                                                 for i, p in enumerate(download.tdef.atp.file_priorities)]
+            download.set_file_priority(file_index, priority)
 
         if upload_limit := parameters.get("upload_limit"):
             await download.set_upload_limit(upload_limit)
@@ -627,6 +729,13 @@ class DownloadsEndpoint(RESTEndpoint):
             elif state == "move_storage":
                 dest_dir = Path(parameters["dest_dir"])
                 completed_dir = Path(parameters.get("completed_dir") or dest_dir)
+                if (
+                        (download.config.get_completed_dir() == parameters.get("completed_dir"))
+                        or
+                        (parameters.get("completed_dir") is not None
+                            and download.config.get_completed_dir() == Path(parameters.get("completed_dir")))
+                ) and (download.config.get_dest_dir() == dest_dir):
+                    return RESTResponse({"modified": False, "infohash": hexlify(download.get_def().infohash).decode()})
                 if not dest_dir.exists() or not completed_dir.exists():
                     return RESTResponse({"error": {
                                             "handled": True,
@@ -645,6 +754,19 @@ class DownloadsEndpoint(RESTEndpoint):
                                     }}, status=HTTP_BAD_REQUEST)
 
         return RESTResponse({"modified": True, "infohash": hexlify(download.get_def().infohash).decode()})
+
+    @docs(
+        tags=["Libtorrent"],
+        summary="Empty the unhandled CLI errors queue.",
+        parameters=[],
+        responses={200: {"errors": ["Too bad, it broke."]}},
+    )
+    async def get_unhandled_cli(self, request: Request) -> RESTResponse:
+        """
+        Empty the unhandled CLI errors queue.
+        """
+        messages, self.unhandled_cli_log = self.unhandled_cli_log, []
+        return RESTResponse({"errors": messages})
 
     @docs(
         tags=["Libtorrent"],
@@ -700,7 +822,7 @@ class DownloadsEndpoint(RESTEndpoint):
     }))
     async def add_tracker(self, request: Request) -> RESTResponse:
         """
-        Return the .torrent file associated with the specified download.
+        Add a tracker to the specified torrent.
         """
         infohash = unhexlify(request.match_info["infohash"])
         download = self.download_manager.get_download(infohash)
@@ -716,14 +838,47 @@ class DownloadsEndpoint(RESTEndpoint):
                                 }}, status=HTTP_BAD_REQUEST)
 
         try:
-            download.add_trackers([url])
+            download.tdef.atp.trackers.append(url)
             handle = cast("lt.torrent_handle", download.handle)
+            # Don't use download.add_trackers here because it force_reannounces ALL trackers
+            handle.add_tracker({"url": url, "verified": False})
             handle.force_reannounce(0, len(handle.trackers()) - 1)
         except RuntimeError as e:
             return RESTResponse({"error": {
                                     "handled": True,
                                     "message": str(e)
                                 }}, status=HTTP_INTERNAL_SERVER_ERROR)
+
+        return RESTResponse({"added": True})
+
+    @docs(
+        tags=["Libtorrent"],
+        summary="Add default trackers to the specified torrent.",
+        parameters=[
+            {
+                "in": "path",
+                "name": "infohash",
+                "description": "Infohash of the download to add default trackers to",
+                "type": "string",
+                "required": True,
+            }
+        ],
+        responses={200: {"schema": schema(AddTrackerResponse={"added": Boolean}), "examples": {"added": True}}},
+    )
+    async def add_default_trackers(self, request: Request) -> RESTResponse:
+        """
+        Add default trackers to the specified torrent.
+        """
+        infohash = unhexlify(request.match_info["infohash"])
+        download = self.download_manager.get_download(infohash)
+        if not download:
+            return DownloadsEndpoint.return_404()
+
+        try:
+            download.config.add_post_handle_op(PostHandleOp.ADD_DEFAULT_TRACKERS)
+            download.schedule_post_handle_ops()
+        except RuntimeError as e:
+            return RESTResponse({"error": {"handled": True, "message": str(e)}}, status=HTTP_INTERNAL_SERVER_ERROR)
 
         return RESTResponse({"added": True})
 
@@ -878,14 +1033,62 @@ class DownloadsEndpoint(RESTEndpoint):
             if download.config.get_hops() == 0:
                 return DownloadStatus.STOPPED
 
-            # Are we waiting for exit nodes?
-            if self.tunnel_community and not self.tunnel_community.get_candidates(PEER_FLAG_EXIT_BT):
-                return DownloadStatus.EXIT_NODES
-
             # We're probably waiting for the DHT to be ready. See DownloadManager.dht_ready_task.
             return DownloadStatus.LOADING
 
         return status
+
+    @docs(
+        tags=["Libtorrent"],
+        summary="Locally rename a file in a download.",
+        parameters=[
+            {
+                "in": "path",
+                "name": "infohash",
+                "description": "Infohash of the download that has the file to rename",
+                "type": "string",
+                "required": True,
+            },
+            {
+                "in": "path",
+                "name": "fileindex",
+                "description": "The fileindex to rename",
+                "type": "string",
+                "required": True,
+            },
+        ],
+        responses={200: {"success": True}},
+    )
+    @json_schema(schema(RenameFileRequest={"name": (String, "The new name of the file")}))
+    async def rename_file(self, request: Request) -> web.StreamResponse:
+        """
+        Locally rename a file in a download.
+        """
+        infohash = unhexlify(request.match_info["infohash"])
+        download = self.download_manager.get_download(infohash)
+        if not download:
+            return DownloadsEndpoint.return_404()
+
+        tinfo = download.tdef.torrent_info
+        if tinfo is None:
+            return RESTResponse({"error": {"handled": True, "message": "no torrent info"}}, status=HTTP_BAD_REQUEST)
+
+        file_index = int(request.match_info["fileindex"])
+        if not 0 <= file_index <= max(download.tdef.get_file_indices()):
+            return DownloadsEndpoint.return_404()
+
+        parameters = await request.json()
+        name = parameters.get("name")
+        if not name:
+            return RESTResponse({"error": {"handled": True, "message": "no rename supplied"}}, status=HTTP_BAD_REQUEST)
+
+        new_name = "/".join([*Path(tinfo.file_at(file_index).path).parts[:-1], name])
+        download.tdef.atp.renamed_files = {**download.tdef.atp.renamed_files, file_index: new_name}
+        if download.tdef.atp.ti is not None:
+            download.tdef.atp.ti.files().rename_file(file_index, new_name)
+        if download.handle is not None and download.handle.is_valid():
+            download.handle.rename_file(file_index, new_name)
+        return RESTResponse({"success": True})
 
     @docs(
         tags=["Libtorrent"],

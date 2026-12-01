@@ -28,6 +28,7 @@ from tribler.core.libtorrent.download_manager.download_config import DownloadCon
 from tribler.core.libtorrent.download_manager.download_state import DownloadState, DownloadStatus
 from tribler.core.libtorrent.download_manager.stream import Stream
 from tribler.core.libtorrent.torrents import check_handle, get_info_from_handle, require_handle
+from tribler.core.libtorrent.uris import get_url
 from tribler.core.notifier import Notification, Notifier
 from tribler.tribler_config import TriblerConfigManager
 
@@ -132,7 +133,9 @@ class Download(TaskManager):
     Download subclass that represents a libtorrent download.
     """
 
-    def __init__(self,  # noqa: PLR0913
+    LAST_TRACKER_FILE_SYNC = 0.0
+
+    def __init__(self,  # noqa: PLR0913, PLR0917
                  tdef: TorrentDef,
                  download_manager: DownloadManager,
                  config: DownloadConfig | None = None,
@@ -155,7 +158,7 @@ class Download(TaskManager):
 
         # Libtorrent status
         self.lt_status: lt.torrent_status | None = None
-        self.error = None
+        self.error: str | None = None
         self.pause_after_next_hashcheck = False
         self.checkpoint_after_next_hashcheck = False
         self.tracker_status: dict[str, tuple[int, str]] = {}  # {url: (num_peers, status_str)}
@@ -303,7 +306,26 @@ class Download(TaskManager):
                                              for k, v in self.tdef.get_v2_piece_indices_per_layer().items()}
         return torrent_file
 
-    def _get_default_trackers(self) -> list[str]:
+    async def sync_default_trackers_file(self, sync_url: str) -> None:
+        """
+        Synchronize the default trackers file from the default trackers URL.
+
+        Note that the LAST_TRACKER_FILE_SYNC is global because it is a file on the OS that is shared between downloads.
+        """
+        if time.time() - Download.LAST_TRACKER_FILE_SYNC > 3600.0:
+            try:
+                content = await get_url(sync_url)
+                with open(self.download_manager.config.get(  # noqa: ASYNC230 Not ideal, but necessary.
+                        "libtorrent/download_defaults/trackers_file"), "wb") as f:
+                    f.write(content)
+                cached_read.cache_clear()
+                Download.LAST_TRACKER_FILE_SYNC = time.time()
+            except Exception:
+                msg = "Failed to synchronize trackers from URL"
+                logger.exception(msg)
+                return
+
+    async def _get_default_trackers(self) -> list[str]:
         """
         Get the default trackers from the configured tracker file.
 
@@ -312,6 +334,9 @@ class Download(TaskManager):
         tracker_file = self.download_manager.config.get("libtorrent/download_defaults/trackers_file")
         if not tracker_file:
             return []
+        sync_url = self.download_manager.config.get("libtorrent/download_defaults/trackers_file_sync_url")
+        if sync_url:
+            await self.sync_default_trackers_file(sync_url)
         return cached_read(tracker_file, int(time.time())//120)
 
     async def write_backup_torrent_file(self) -> None:
@@ -341,7 +366,7 @@ class Download(TaskManager):
             return
         await self.get_handle()
         if remaining & PostHandleOp.ADD_DEFAULT_TRACKERS:
-            self.add_trackers(self._get_default_trackers())
+            self.add_trackers(await self._get_default_trackers())
             remaining -= PostHandleOp.ADD_DEFAULT_TRACKERS
             self.config.set_post_handle_ops(remaining)
         if remaining & PostHandleOp.WRITE_BACKUP_TORRENT:
@@ -545,6 +570,7 @@ class Download(TaskManager):
         if self.handle is not None:  # Ditto, but we prefer ``lt_status`` info because the handle has function calls.
             self.tdef.atp.download_limit = self.handle.download_limit()
             self.tdef.atp.file_priorities = self.handle.get_file_priorities()
+            self.tdef.atp.flags = self.handle.flags()
             self.tdef.atp.http_seeds = self.handle.http_seeds()
             self.tdef.atp.piece_priorities = self.handle.get_piece_priorities()
             self.tdef.atp.upload_limit = self.handle.upload_limit()
@@ -596,8 +622,8 @@ class Download(TaskManager):
         self._logger.info("On tracker error alert: %s", str(alert))
         url = alert.url
 
-        if alert.msg:
-            status = "Error: " + alert.msg
+        if alert.error.message():
+            status = "Error: " + alert.error.message()
         elif alert.status_code > 0:
             status = f"HTTP status code {alert.status_code:d}"
         elif alert.status_code == 0:
@@ -864,7 +890,8 @@ class Download(TaskManager):
                 "upload_only": bool(peer_info.flags & peer_info.upload_only),
                 "from_dht": bool(peer_info.source & peer_info.dht),
                 "from_pex": bool(peer_info.source & peer_info.pex),
-                "from_lsd": bool(peer_info.source & peer_info.lsd)
+                "from_lsd": bool(peer_info.source & peer_info.lsd),
+                "flags": peer_info.flags
             })
             if include_have:
                 peer_dict = cast("PeerDictHave", peer_dict)
@@ -914,13 +941,13 @@ class Download(TaskManager):
                 self.tracker_status.pop(removed)
             for tracker in trackers:
                 url = tracker["url"]
-                peers, status = self.tracker_status.get(url, [-1, "Not contacted yet"])
+                peers, status = cast("tuple[int, str]", self.tracker_status.get(url, [-1, "Not contacted yet"]))
                 result.append(TrackerStatusDict(
                     url=url,
-                    peers=cast("int", peers),
-                    seeds=tracker["scrape_complete"],
-                    leeches=tracker["scrape_incomplete"],
-                    status=cast("str", status)
+                    peers=peers,
+                    seeds=tracker["scrape_complete"] if peers >= 0 else peers,
+                    leeches=tracker["scrape_incomplete"]  if peers >= 0 else peers,
+                    status=status
                 ))
         except UnicodeDecodeError:
             self._logger.warning("UnicodeDecodeError in get_tracker_status")
@@ -1164,6 +1191,19 @@ class Download(TaskManager):
         Set the deadline for a given piece.
         """
         handle.set_piece_deadline(piece, deadline, flags)
+
+    def get_file_priority(self, index: int) -> int:
+        """
+        Get the priority of a file in the download.
+        """
+        handle = self.handle
+        if handle is not None and handle.is_valid():
+            return handle.file_priority(index)
+        if 0 <= index < len(self.tdef.atp.file_priorities):
+            return self.tdef.atp.file_priorities[index]
+        logger.warning("Requested file priority for index %d outside of range %d. This should only happen in tests!",
+                       index, len(self.tdef.atp.file_priorities))
+        return 4
 
     @check_handle(cast("list[int]", []))
     def get_file_priorities(self, handle: lt.torrent_handle) -> list[int]:

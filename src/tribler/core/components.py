@@ -179,11 +179,18 @@ class DatabaseComponent(ComponentLauncher):
         """
         When we are done launching, register our REST API.
         """
+        from tribler.core.database.augmenter import AugmentedSearch
+
         cast("StatisticsEndpoint", session.rest_manager.get_endpoint("/api/statistics")).session = session
 
         db_endpoint = cast("DatabaseEndpoint", session.rest_manager.get_endpoint("/api/metadata"))
         db_endpoint.download_manager = session.download_manager
         db_endpoint.mds = session.mds
+        db_endpoint.augmenter = AugmentedSearch(session.config, session.notifier, community)
+
+        if db_endpoint.augmenter.needs_kickstart():
+            cast("MetadataStore", session.mds).seed_augmenter(db_endpoint.augmenter)
+            db_endpoint.augmenter.schedule_study()
 
     def get_endpoints(self) -> list[RESTEndpoint]:
         """
@@ -314,6 +321,7 @@ class TunnelComponent(BaseLauncher["TriblerTunnelCommunity"]):
         When we are done launching, register our REST API.
         """
         cast("DownloadsEndpoint", session.rest_manager.get_endpoint("/api/downloads")).tunnel_community = community
+        cast("StatisticsEndpoint", session.rest_manager.get_endpoint("/api/statistics")).tunnel_community = community
         ipv8_root_ep = cast("IPv8RootEndpoint", session.rest_manager.get_endpoint("/api/ipv8"))
         cast("TunnelEndpoint", ipv8_root_ep.endpoints["/tunnel"]).tunnels = community
 

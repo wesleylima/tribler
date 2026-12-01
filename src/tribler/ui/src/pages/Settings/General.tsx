@@ -142,6 +142,31 @@ export default function General() {
                         }
                     }}
                 />
+                <Label
+                    htmlFor="trackers_file_sync_url"
+                    className="whitespace-nowrap pr-5 ml-2"
+                    hidden={!settings?.libtorrent?.download_defaults?.trackers_file}>
+                    {t("SyncURL")}
+                </Label>
+                <Input
+                    hidden={!settings?.libtorrent?.download_defaults?.trackers_file}
+                    value={settings?.libtorrent?.download_defaults?.trackers_file_sync_url}
+                    placeholder={"http://website.com/trackers_file.txt"}
+                    onChange={(event) => {
+                        if (settings) {
+                            setSettings({
+                                ...settings,
+                                libtorrent: {
+                                    ...settings.libtorrent,
+                                    download_defaults: {
+                                        ...settings.libtorrent.download_defaults,
+                                        trackers_file_sync_url: event.target.value,
+                                    },
+                                },
+                            });
+                        }
+                    }}
+                />
             </div>
             <div className="py-2 flex items-center">
                 <Label htmlFor="torrent_folder" className="whitespace-nowrap pr-5">
@@ -296,32 +321,6 @@ export default function General() {
 
             <div className="flex items-center space-x-2 py-2">
                 <Checkbox
-                    checked={!!settings?.libtorrent?.download_defaults?.auto_managed}
-                    id="auto_manage"
-                    onCheckedChange={(value) => {
-                        if (settings) {
-                            setSettings({
-                                ...settings,
-                                libtorrent: {
-                                    ...settings.libtorrent,
-                                    download_defaults: {
-                                        ...settings.libtorrent.download_defaults,
-                                        auto_managed: !!value,
-                                    },
-                                },
-                            });
-                        }
-                    }}
-                />
-                <label
-                    htmlFor="auto_manage"
-                    className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 whitespace-nowrap">
-                    {t("AutoManageEnable")}
-                </label>
-            </div>
-
-            <div className="flex items-center space-x-2 py-2">
-                <Checkbox
                     checked={!!settings?.libtorrent?.allow_mmap}
                     onCheckedChange={(value) => {
                         if (settings) {
@@ -363,6 +362,32 @@ export default function General() {
                     htmlFor="clear_orphaned_parts"
                     className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 whitespace-nowrap">
                     {t("ClearOrphanedParts")}
+                </label>
+            </div>
+
+            <div className="flex items-center space-x-2 py-2">
+                <Checkbox
+                    checked={!!settings?.libtorrent?.download_defaults?.auto_managed}
+                    id="auto_manage"
+                    onCheckedChange={(value) => {
+                        if (settings) {
+                            setSettings({
+                                ...settings,
+                                libtorrent: {
+                                    ...settings.libtorrent,
+                                    download_defaults: {
+                                        ...settings.libtorrent.download_defaults,
+                                        auto_managed: !!value,
+                                    },
+                                },
+                            });
+                        }
+                    }}
+                />
+                <label
+                    htmlFor="auto_manage"
+                    className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 whitespace-nowrap">
+                    {t("AutoManageEnable")}
                 </label>
             </div>
 
@@ -458,6 +483,10 @@ export default function General() {
                 </Label>
                 <Textarea
                     defaultValue={settings?.rss?.urls?.join?.("\n") ?? ""}
+                    onKeyDown={(elem) => {
+                        const target = elem.target as HTMLTextAreaElement;
+                        target.value += "";
+                    }}
                     onChange={(elem) => {
                         var urls = elem.target.value.split("\n");
                         if (settings) {

@@ -28,6 +28,7 @@ if typing.TYPE_CHECKING:
     from multidict import MultiDictProxy, MultiMapping
 
     from tribler.core.content_discovery.community import ContentDiscoveryCommunity
+    from tribler.core.database.augmenter import AugmentedSearch
     from tribler.core.database.store import MetadataStore
     from tribler.core.libtorrent.download_manager.download_manager import DownloadManager
     from tribler.core.restapi.rest_manager import TriblerRequest
@@ -81,7 +82,8 @@ class DatabaseEndpoint(RESTEndpoint):
         super().__init__(middlewares, client_max_size)
 
         self.mds: MetadataStore | None = None
-        self.required_components = ("mds", )
+        self.augmenter: AugmentedSearch | None = None
+        self.required_components = ("mds", "augmenter")
 
         self.download_manager: DownloadManager | None = None
         self.torrent_checker: TorrentChecker | None = None
@@ -97,6 +99,7 @@ class DatabaseEndpoint(RESTEndpoint):
                 web.get("/torrents/health", self.get_torrent_health_history),
                 web.get("/search/local", self.local_search),
                 web.get("/search/completions", self.completions),
+                web.get("/search/vocabulary", self.vocabulary),
             ]
         )
 
@@ -308,8 +311,12 @@ class DatabaseEndpoint(RESTEndpoint):
 
         def search_db() -> tuple[list[dict], int, int]:
             with db_session:
-                pony_query = mds.get_entries(**sanitized)
-                search_results = [r.to_simple_dict() for r in pony_query]
+                # We get two sets of results here:
+                #  1. Fast results with exact matches.
+                #  2. Auto-corrected results with probable matches.
+                pony_query_fts = mds.get_entries(**sanitized)
+                pony_query = mds.query_with_augmenter(request.query.get("fts_text"), self.augmenter)
+                search_results = [r.to_simple_dict() for r in pony_query_fts] + [r.to_simple_dict() for r in pony_query]
                 if include_total:
                     total = mds.get_total_count(**sanitized)
                     max_rowid = mds.get_max_rowid()
@@ -561,3 +568,27 @@ class DatabaseEndpoint(RESTEndpoint):
             return True
 
         return RESTResponse({"updated": (await request.context[0].run_threaded(perform_db_act))})
+
+    @docs(
+        tags=["Search"],
+        summary="View the auto-correct vocabulary.",
+        parameters=[],
+        responses={
+            200: {
+                "schema": schema(
+                    VocabularyResponse={
+                        "vocabulary": [String],
+                    }
+                ),
+                "examples": {"vocabulary": ["pioneer one", "pioneer movie"]},
+            }
+        },
+    )
+    def vocabulary(self, _: RequestType) -> RESTResponse:
+        """
+        Return the auto-correct vocabulary.
+        """
+        vocab = []
+        if self.augmenter:
+            vocab = [self.augmenter.processor.IdToPiece(i) for i in range(self.augmenter.processor.vocab_size())]
+        return RESTResponse({"vocabulary": vocab})

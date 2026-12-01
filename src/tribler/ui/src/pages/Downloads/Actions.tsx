@@ -37,10 +37,10 @@ import {
 } from "@/components/ui/context-menu";
 import MoveStorage from "@/dialogs/MoveStorage";
 import ConfirmRemove from "@/dialogs/ConfirmRemove";
-import {VideoDialog} from "@/dialogs/Videoplayer";
 import {filterActive, filterInactive} from ".";
 import {EasyTooltip} from "@/components/ui/tooltip";
 import DisableAnonymity from "@/dialogs/DisableAnonymity";
+import { useLocation, useNavigate } from "react-router-dom";
 
 const defaultLimits = [5 * 1024, 15 * 1024, 50 * 1024, 100 * 1024, 150 * 1024, -1];
 
@@ -53,40 +53,40 @@ function handleError(response: undefined | ErrorDict | boolean, errorMsg: string
 }
 
 function resumeDownloads(selectedDownloads: Download[], t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .resumeDownload(download.infohash)
             .then((response) => handleError(response, t("ToastErrorDownloadStart"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function stopDownloads(selectedDownloads: Download[], t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .stopDownload(download.infohash)
             .then((response) => handleError(response, t("ToastErrorDownloadStop"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function removeDownloads(selectedDownloads: Download[], removeData: boolean, t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .removeDownload(download.infohash, removeData)
             .then((response) => handleError(response, t("ToastErrorDownloadRemove"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function updateQueuePosition(selectedDownloads: Download[], queueChange: QueueOperation, t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .updateQueuePosition(download.infohash, queueChange)
             .then((response) => handleError(response, t("ToastErrorDownloadQueue"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function setAutoManaged(selectedDownloads: Download[], value: boolean, t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .setAutoManaged(download.infohash, value)
             .then((response) =>
                 handleError(response, t("ToastErrorDownloadAutoManaged"), t("ToastErrorGenNetworkErr"))
@@ -95,8 +95,8 @@ function setAutoManaged(selectedDownloads: Download[], value: boolean, t: TFunct
 }
 
 function recheckDownloads(selectedDownloads: Download[], t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .recheckDownload(download.infohash)
             .then((response) => handleError(response, t("ToastErrorDownloadCheck"), t("ToastErrorGenNetworkErr")));
     });
@@ -118,16 +118,16 @@ function moveDownloads(
     completedLocation: string,
     t: TFunction
 ) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .moveDownload(download.infohash, storageLocation, completedLocation)
             .then((response) => handleError(response, t("ToastErrorDownloadMove"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function setHops(selectedDownloads: Download[], hops: number, t: TFunction) {
-    selectedDownloads.forEach((download) => {
-        triblerService
+    selectedDownloads.forEach(async (download) => {
+        await triblerService
             .setDownloadHops(download.infohash, hops)
             .then((response) => handleError(response, t("ToastErrorDownloadSetHops"), t("ToastErrorGenNetworkErr")));
     });
@@ -140,7 +140,7 @@ function setBandwidthLimit(
     t: TFunction
 ) {
     if (value === undefined) return;
-    selectedDownloads.forEach((download) => {
+    selectedDownloads.forEach(async (download) => {
         let result;
         if (direction === "up") {
             download.upload_limit = value;
@@ -149,7 +149,7 @@ function setBandwidthLimit(
             download.download_limit = value;
             result = triblerService.setDownloadLimit(download.infohash, value);
         }
-        result.then((response) =>
+        await result.then((response) =>
             handleError(response, t("ToastErrorSetBandwidthLimit"), t("ToastErrorGenNetworkErr"))
         );
     });
@@ -170,18 +170,18 @@ function getBandwidthLimit(
 
 function setSeedingRatio(selectedDownloads: Download[], value: number | undefined, t: TFunction) {
     if (value === undefined) return;
-    selectedDownloads.forEach((download) => {
+    selectedDownloads.forEach(async (download) => {
         download.seeding_ratio = value;
-        triblerService
+        await triblerService
             .setSeedingRatio(download.infohash, value)
             .then((response) => handleError(response, t("ToastErrorSetBandwidthLimit"), t("ToastErrorGenNetworkErr")));
     });
 }
 
 function resetSeedingRatio(selectedDownloads: Download[], t: TFunction) {
-    selectedDownloads.forEach((download) => {
+    selectedDownloads.forEach(async (download) => {
         download.seeding_ratio = undefined;
-        triblerService
+        await triblerService
             .resetSeedingRatio(download.infohash)
             .then((response) => handleError(response, t("ToastErrorSetBandwidthLimit"), t("ToastErrorGenNetworkErr")));
     });
@@ -295,6 +295,8 @@ export function ActionButtons({selectedDownloads, onClick}: {selectedDownloads: 
 
 export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Download[]; onClick?: () => void}) {
     const {t} = useTranslation();
+    const navigate = useNavigate();
+    const location = useLocation();
 
     const uploadLimitRef = useRef<HTMLInputElement | null>(null);
     const downloadLimitRef = useRef<HTMLInputElement | null>(null);
@@ -303,8 +305,6 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
     const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
     const [storageDialogOpen, setStorageDialogOpen] = useState(false);
     const [anonymityDialogOpen, setAnonymityDialogOpen] = useState(false);
-    const [videoDialogOpen, setVideoDialogOpen] = useState<boolean>(false);
-    const [videoDownload, setVideoDownload] = useState<Download | null>(null);
 
     return (
         <>
@@ -335,22 +335,21 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                     <Pause className="w-4 mx-2" />
                     {t("Stop")}
                 </ContextMenuItem>
-                {triblerService.guiSettings.dev_mode && navigator.userAgent.includes("Chrome") && (
-                    <ContextMenuItem
-                        inset
-                        className="hover:bg-neutral-200 dark:hover:bg-neutral-800"
-                        onClick={() => {
-                            console.log("Streaming...", selectedDownloads[0]);
-                            if (selectedDownloads.length == 1) {
-                                setVideoDialogOpen(true);
-                                setVideoDownload(selectedDownloads[0]);
-                            }
-                        }}
-                        disabled={selectedDownloads.length !== 1 || selectedDownloads[0].streamable !== true}>
-                        <Clapperboard className="w-4 mx-2" />
-                        {t("Stream")}
-                    </ContextMenuItem>
-                )}
+                <ContextMenuItem
+                    inset
+                    className="hover:bg-neutral-200 dark:hover:bg-neutral-800"
+                    onClick={() => {
+                        console.log("Streaming...", selectedDownloads[0]);
+                        if (selectedDownloads.length == 1) {
+                            navigate(`/stream/${selectedDownloads[0].infohash}`, {
+                                state: {override_menu: location.pathname},
+                            });
+                        }
+                    }}
+                    disabled={selectedDownloads.length !== 1 || selectedDownloads[0].streamable !== true}>
+                    <Clapperboard className="w-4 mx-2" />
+                    {t("Stream")}
+                </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuItem
                     inset
@@ -362,9 +361,12 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuCheckboxItem
-                    onClick={() =>
-                        setAutoManaged(selectedDownloads, !selectedDownloads.every((d) => d.auto_managed), t)
-                    }
+                    onClick={(e) => {
+                        if (!(e.target instanceof HTMLDivElement)) {
+                            return;
+                        }
+                        setAutoManaged(selectedDownloads, e.target.dataset.state == "unchecked", t);
+                    }}
                     disabled={selectedDownloads.length < 1}
                     checked={
                         selectedDownloads.every((d) => d.auto_managed)
@@ -390,8 +392,9 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                             {defaultLimits.map((limit) => (
                                 <ContextMenuRadioItem
                                     value={limit.toString()}
+                                    key={"downlimit" + limit.toString()}
                                     onSelect={() => setBandwidthLimit(selectedDownloads, limit, "down", t)}>
-                                    <span>{limit === -1 ? "unlimited" : formatBytes(limit, 0)}</span>
+                                    <span>{limit === -1 ? t("Unlimited") : formatBytes(limit, 0)}</span>
                                 </ContextMenuRadioItem>
                             ))}
                             <ContextMenuRadioItem
@@ -418,7 +421,7 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                                             );
                                         }
                                     }}>
-                                    Set
+                                    {t("SetLimit")}
                                 </Button>
                             </ContextMenuRadioItem>
                         </ContextMenuRadioGroup>
@@ -437,8 +440,9 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                             {defaultLimits.map((limit) => (
                                 <ContextMenuRadioItem
                                     value={limit.toString()}
+                                    key={"uplimit" + limit.toString()}
                                     onSelect={() => setBandwidthLimit(selectedDownloads, limit, "up", t)}>
-                                    <span>{limit === -1 ? "unlimited" : formatBytes(limit, 0)}</span>
+                                    <span>{limit === -1 ? t("Unlimited") : formatBytes(limit, 0)}</span>
                                 </ContextMenuRadioItem>
                             ))}
                             <ContextMenuRadioItem
@@ -465,7 +469,7 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                                             );
                                         }
                                     }}>
-                                    Set
+                                    {t("SetLimit")}
                                 </Button>
                             </ContextMenuRadioItem>
                         </ContextMenuRadioGroup>
@@ -498,7 +502,7 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                                             setSeedingRatio(selectedDownloads, +seedingRatioRef.current?.value, t);
                                         }
                                     }}>
-                                    Set
+                                    {t("SetLimit")}
                                 </Button>
                             </ContextMenuRadioItem>
                             <Button
@@ -509,7 +513,7 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                                         seedingRatioRef.current.value = "";
                                     }
                                 }}>
-                                Default
+                                {t("Default")}
                             </Button>
                         </ContextMenuRadioGroup>
                     </ContextMenuSubContent>
@@ -608,7 +612,6 @@ export function ActionMenu({selectedDownloads, onClick}: {selectedDownloads: Dow
                 selectedDownloads={selectedDownloads}
                 onRemove={removeDownloads}
             />
-            <VideoDialog open={videoDialogOpen} onOpenChange={setVideoDialogOpen} download={videoDownload} />
         </>
     );
 }

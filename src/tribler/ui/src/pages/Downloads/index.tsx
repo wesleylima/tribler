@@ -2,7 +2,8 @@ import {ActionButtons, ActionMenu} from "./Actions";
 import DownloadDetails from "./Details";
 import SimpleTable, {getHeader} from "@/components/ui/simple-table";
 import {Download, StatusCode} from "@/models/download.model";
-import {capitalize, formatBytes, formatDateTime, formatTimeRelative} from "@/lib/utils";
+import {downloadStatusLabel} from "./status";
+import {formatBytes, formatDateTime, formatTimeRelative} from "@/lib/utils";
 import {isErrorDict} from "@/services/reporting";
 import {triblerService} from "@/services/tribler.service";
 import {ColumnDef} from "@tanstack/react-table";
@@ -10,6 +11,7 @@ import {Card, CardHeader} from "@/components/ui/card";
 import {Input} from "@/components/ui/input";
 import {ResizableHandle, ResizablePanel, ResizablePanelGroup} from "@/components/ui/resizable";
 import {useCallback, useEffect, useRef, useState} from "react";
+import {toast} from "react-hot-toast";
 import {useTranslation} from "react-i18next";
 import {useLocation} from "react-router-dom";
 import {useInterval} from "@/hooks/useInterval";
@@ -17,7 +19,7 @@ import {usePrevious} from "@/hooks/usePrevious";
 import {useResizeObserver} from "@/hooks/useResizeObserver";
 import {ContextMenu, ContextMenuTrigger} from "@/components/ui/context-menu";
 import {Button} from "@/components/ui/button";
-import {XIcon} from "lucide-react";
+import {Bot, XIcon} from "lucide-react";
 import {EasyTooltip} from "@/components/ui/tooltip";
 
 export const filterAll = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -35,14 +37,17 @@ const downloadColumns: ColumnDef<Download>[] = [
         sortingFn: (rowA, rowB) => {
             if (rowA.original.hops < rowB.original.hops) return -1;
             if (rowA.original.hops > rowB.original.hops) return 1;
+            if (rowA.original.queue_position == rowB.original.queue_position)
+                return (+rowA.original.auto_managed) - (+rowB.original.auto_managed);
             return rowA.original.queue_position - rowB.original.queue_position;
         },
         cell: ({row}) => {
             const {t} = useTranslation();
             if (row.original.queue_position < 0) {
                 return (
-                    <EasyTooltip content={t("NotInQueue")}>
-                        <span>*</span>
+                    <EasyTooltip
+                        content={t("NotInQueue") + (row.original.auto_managed ? (" (" + t("AutoManaged") + ")") : "")}>
+                        {row.original.auto_managed ? <Bot /> : <span>*</span>}
                     </EasyTooltip>
                 );
             }
@@ -51,7 +56,7 @@ const downloadColumns: ColumnDef<Download>[] = [
                     content={t("InQueue", {
                         hops: row.original.hops,
                         queue_position: row.original.queue_position + 1,
-                    })}>
+                    }) + (row.original.auto_managed ? (" (" + t("AutoManaged") + ")") : "")}>
                     <span className="text-nowrap">{`${row.original.hops}-${row.original.queue_position + 1}`}</span>
                 </EasyTooltip>
             );
@@ -91,21 +96,27 @@ const downloadColumns: ColumnDef<Download>[] = [
         },
         cell: ({row}) => {
             if (row.original.all_time_ratio == 0) return <span>-</span>;
-            return <span className="text-nowrap">{row.original.all_time_ratio < 0 ? String(`∞`) : row.original.all_time_ratio.toFixed(2)}</span>;
+            return (
+                <span className="text-nowrap">
+                    {row.original.all_time_ratio < 0 ? String(`∞`) : row.original.all_time_ratio.toFixed(2)}
+                </span>
+            );
         },
     },
     {
         accessorKey: "progress",
         header: getHeader("Status"),
         cell: ({row}) => {
-            let status = `${capitalize(row.original.status.replaceAll("_", " "))} ${Math.floor(
-                row.original.progress * 100
-            )}%`;
+            const {t} = useTranslation();
             let progress = row.original.progress * 100;
+            let status = t("DownloadStatusProgress", {
+                status: downloadStatusLabel(row.original.status, t),
+                progress: Math.floor(progress),
+            });
             let color = "text-tribler";
 
             if (row.original.status_code == StatusCode.STOPPED_ON_ERROR) {
-                status = "Error";
+                status = t("DownloadError");
                 progress = 100;
                 color = "text-red-600";
             }
@@ -189,6 +200,26 @@ const downloadColumns: ColumnDef<Download>[] = [
         },
     },
     {
+        accessorKey: "destination",
+        header: getHeader("Destination"),
+        meta: {
+            hide_by_default: true,
+        },
+        cell: ({row}) => {
+            return <span>{row.original.destination}</span>;
+        },
+    },
+    {
+        accessorKey: "completed_dir",
+        header: getHeader("MoveAfterCompletion"),
+        meta: {
+            hide_by_default: true,
+        },
+        cell: ({row}) => {
+            return <span>{row.original.completed_dir}</span>;
+        },
+    },
+    {
         accessorKey: "last_download",
         header: getHeader("LastDownload"),
         meta: {
@@ -251,7 +282,12 @@ function Progress({progress, color}: {progress: number; color: string}) {
         <canvas
             ref={ref}
             className={`rounded-sm ${color}`}
-            style={{height: "calc(var(--user-font-size, 16px) + 7px)", width: "100%", background: "white", border: "1px solid #2f2f2f"}}
+            style={{
+                height: "calc(var(--user-font-size, 16px) + 7px)",
+                width: "100%",
+                background: "white",
+                border: "1px solid #2f2f2f",
+            }}
         />
     );
 }
@@ -263,6 +299,8 @@ export default function Downloads({statusFilter}: {statusFilter: number[]}) {
     const [filters, setFilters] = useState<{id: string; value: string}[]>([]);
     const [downloads, setDownloads] = useState<Download[]>([]);
     const [selectedDownloads, _setSelectedDownloads] = useState<Download[]>([]);
+    const [debouncedSelectedDownload, setDebouncedSelectedDownload] = useState<Download | undefined>(undefined);
+    const [debounceTimeout, setDebounceTimeout] = useState<ReturnType<typeof setTimeout>>(setTimeout(() => {}, 0));
 
     const prevSelectedDownloads = usePrevious(selectedDownloads);
     const selectedDownloadsRef = useRef<Download[]>(selectedDownloads);
@@ -284,16 +322,27 @@ export default function Downloads({statusFilter}: {statusFilter: number[]}) {
     }, [location]);
 
     useEffect(() => {
-        // Refresh to avoid stale peers/pieces in the details panel.
-        // We only refresh if the selection has changed due to a user action.
-        if (
-            !prevSelectedDownloads ||
-            (selectedDownloads.length === prevSelectedDownloads.length &&
-                selectedDownloads.every((d, index) => d.infohash === prevSelectedDownloads[index].infohash))
-        ) {
+        if (selectedDownloads.length != 1){
+            clearTimeout(debounceTimeout);
+            setDebouncedSelectedDownload(undefined);
             return;
         }
-        updateDownloads();
+
+        clearTimeout(debounceTimeout);
+        if (debouncedSelectedDownload?.infohash != selectedDownloads[0].infohash) {
+            // We might be moving through the list, wait for a little bit before sending a network request.
+            setDebounceTimeout(
+                setTimeout(() => {
+                    if (debouncedSelectedDownload?.infohash != selectedDownloads[0].infohash) {
+                        setDebouncedSelectedDownload(selectedDownloads.length > 0 ? selectedDownloads[0] : undefined);
+                        updateDownloads([selectedDownloads[0].infohash]);
+                    }
+                }, 250)
+            );
+        } else {
+            // Something other than the user caused the currently selected download to change, update immediately.
+            setDebouncedSelectedDownload(selectedDownloads[0]);
+        }
     }, [selectedDownloads]);
 
     useEffect(() => {
@@ -314,6 +363,12 @@ export default function Downloads({statusFilter}: {statusFilter: number[]}) {
                     return statusFilter.includes(download.status_code);
                 })
             );
+        }
+        if (triblerService.cliErrors > 0){
+            triblerService.emptyCLIStartDownloadErrors().then(r => {
+                if (r !== undefined && !isErrorDict(r))
+                    r.forEach(m => toast.error(`${t("ToastErrorDownloadStart")} ${m}`));
+            });
         }
     }
 
@@ -372,7 +427,7 @@ export default function Downloads({statusFilter}: {statusFilter: number[]}) {
                                                    hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
                                             onClick={() => setFilters([{id: "name", value: ""}])}>
                                             <XIcon className="h-4 w-4" />
-                                            <span className="sr-only">Clear</span>
+                                            <span className="sr-only">{t("Clear")}</span>
                                         </Button>
                                     )}
                                 </div>
@@ -409,7 +464,7 @@ export default function Downloads({statusFilter}: {statusFilter: number[]}) {
             </ResizablePanel>
             <ResizableHandle className={`${selectedDownloads.length == 1 ? "flex" : "hidden"}`} />
             <ResizablePanel defaultSize={25} className={`${selectedDownloads.length == 1 ? "flex" : "hidden"}`}>
-                <DownloadDetails download={selectedDownloads.length > 0 ? selectedDownloads[0] : undefined} />
+                <DownloadDetails download={debouncedSelectedDownload} />
             </ResizablePanel>
         </ResizablePanelGroup>
     );

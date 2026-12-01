@@ -1,5 +1,6 @@
 import {createHashRouter, Await, useRouteError} from "react-router-dom";
 import {Suspense} from "react";
+import {useTranslation} from "react-i18next";
 import {SideLayout} from "./components/layouts/SideLayout";
 import {
     filterActive,
@@ -29,8 +30,10 @@ import Tunnels from "./pages/Debug/Tunnels";
 import DHT from "./pages/Debug/DHT";
 import Libtorrent from "./pages/Debug/Libtorrent";
 import Asyncio from "./pages/Debug/Asyncio";
+import AutoCorrect from "./pages/Debug/AutoCorrect";
 import Popularity from "./pages/Debug/Popularity";
 import Interface from "./pages/Settings/Interface";
+import VideoPlayer from "./pages/Videoplayer";
 
 var raiseUnhandledError: (reason?: any) => void;
 const errorPromise = new Promise(function (resolve, reject) {
@@ -38,8 +41,9 @@ const errorPromise = new Promise(function (resolve, reject) {
 });
 
 function ErrorBoundary() {
+    const {t} = useTranslation();
     handleHTTPError(useRouteError() as Error);
-    return <div>The GUI crashed beyond repair. Please report the error and refresh the page.</div>;
+    return <div>{t("InterfaceCrashed")}</div>;
 }
 
 export const router = createHashRouter([
@@ -130,12 +134,20 @@ export const router = createHashRouter([
                 element: <Interface />,
             },
             {
+                path: "stream/:infohash/:file?",
+                element: <VideoPlayer />,
+            },
+            {
                 path: "debug/general",
                 element: <GeneralDebug />,
             },
             {
                 path: "debug/asyncio",
                 element: <Asyncio />,
+            },
+            {
+                path: "debug/autocorrect",
+                element: <AutoCorrect />,
             },
             {
                 path: "debug/ipv8",

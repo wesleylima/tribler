@@ -52,6 +52,8 @@ export interface Settings {
         socks_listen_ports: number[];
         listen_interface: string;
         port: number;
+        listen_interface_v6: string;
+        port_v6: number;
         proxy_type: number;
         proxy_server: string;
         proxy_auth: string;
@@ -85,6 +87,7 @@ export interface Settings {
             channel_download: boolean;
             add_download_to_channel: boolean;
             trackers_file: string;
+            trackers_file_sync_url: string;
             torrent_folder: string;
             auto_managed: boolean;
         };

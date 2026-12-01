@@ -23,6 +23,7 @@ export class TriblerService {
     // Store a cached version of the GuiSettings to prevent from having to call the server every time we need them.
     public guiSettings: GuiSettings = {};
     public version: string | undefined;
+    public cliErrors: number = 0;
 
     constructor() {
         this.http = axios.create({
@@ -67,11 +68,13 @@ export class TriblerService {
         getAvailability: boolean = false
     ): Promise<undefined | ErrorDict | Download[]> {
         try {
-            return (
+            const data = (
                 await this.http.get(
                     `/downloads?infohash=${infohash}&get_peers=${+getPeers}&get_pieces=${+getPieces}&get_availability=${+getAvailability}`
                 )
-            ).data.downloads;
+            ).data;
+            this.cliErrors = data.clierrors;
+            return data.downloads;
         } catch (error) {
             return formatAxiosError(error as Error | AxiosError);
         }
@@ -85,9 +88,25 @@ export class TriblerService {
         }
     }
 
+    async renameFile(infohash: string, file_index: number, name: string): Promise<undefined | ErrorDict | boolean> {
+        try {
+            return (await this.http.put(`/downloads/${infohash}/rename/${file_index}`, {name: name})).data.success;
+        } catch (error) {
+            return formatAxiosError(error as Error | AxiosError);
+        }
+    }
+
     async startDownload(uri: string, params: DownloadConfig = {}): Promise<undefined | ErrorDict | boolean> {
         try {
             return (await this.http.put("/downloads", {...params, uri: uri})).data.started;
+        } catch (error) {
+            return formatAxiosError(error as Error | AxiosError);
+        }
+    }
+
+    async emptyCLIStartDownloadErrors(): Promise<undefined | ErrorDict | string[]> {
+        try {
+            return (await this.http.get("/downloads/clierrors")).data.errors;
         } catch (error) {
             return formatAxiosError(error as Error | AxiosError);
         }
@@ -218,6 +237,18 @@ export class TriblerService {
         }
     }
 
+    async setDownloadFilePriority(
+        infohash: string,
+        index: number,
+        priority: number
+    ): Promise<undefined | ErrorDict | boolean> {
+        try {
+            return (await this.http.patch(`/downloads/${infohash}`, {file_priority: [index, priority]})).data.modified;
+        } catch (error) {
+            return formatAxiosError(error as Error | AxiosError);
+        }
+    }
+
     async removeDownload(infohash: string, removeData: boolean): Promise<undefined | ErrorDict | boolean> {
         try {
             return (await this.http.delete(`/downloads/${infohash}`, {data: {remove_data: removeData ? 1 : 0}})).data
@@ -230,6 +261,14 @@ export class TriblerService {
     async addDownloadTracker(infohash: string, trackerUrl: string): Promise<undefined | ErrorDict | boolean> {
         try {
             return (await this.http.put(`/downloads/${infohash}/trackers`, {url: trackerUrl})).data.added;
+        } catch (error) {
+            return formatAxiosError(error as Error | AxiosError);
+        }
+    }
+
+    async addDownloadDefaultTrackers(infohash: string): Promise<undefined | ErrorDict | boolean> {
+        try {
+            return (await this.http.put(`/downloads/${infohash}/default_trackers`)).data.added;
         } catch (error) {
             return formatAxiosError(error as Error | AxiosError);
         }
@@ -395,6 +434,14 @@ export class TriblerService {
     async getCompletions(txt_filter: string): Promise<undefined | ErrorDict | string[]> {
         try {
             return (await this.http.get(`/metadata/search/completions?q=${txt_filter}`)).data.completions;
+        } catch (error) {
+            return formatAxiosError(error as Error | AxiosError);
+        }
+    }
+
+    async getVocabulary(): Promise<undefined | ErrorDict | string[]> {
+        try {
+            return (await this.http.get(`/metadata/search/vocabulary`)).data.vocabulary;
         } catch (error) {
             return formatAxiosError(error as Error | AxiosError);
         }

@@ -37,7 +37,7 @@ export const sideMenu: NavItemWithChildren[] = [
                 to: "/downloads/completedorinactive",
             },
             {
-                title: "Completed",
+                title: "Seeding",
                 to: "/downloads/completed",
             },
             {
@@ -92,7 +92,7 @@ export const sideMenu: NavItemWithChildren[] = [
                 to: "/settings/versions",
             },
             {
-                title: "User Interface",
+                title: "UserInterface",
                 to: "/settings/interface",
             },
         ],
@@ -109,6 +109,10 @@ export const sideMenu: NavItemWithChildren[] = [
             {
                 title: "Asyncio",
                 to: "/debug/asyncio",
+            },
+            {
+                title: "AutoCorrect",
+                to: "/debug/autocorrect",
             },
             {
                 title: "IPv8",
