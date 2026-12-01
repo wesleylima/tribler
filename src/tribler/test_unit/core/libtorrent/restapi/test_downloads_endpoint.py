@@ -853,7 +853,9 @@ class TestDownloadsEndpoint(TestBase):
             await response.prepare(request)
 
         self.assertEqual(416, response.status)
-        self.assertEqual("Requested Range Not Satisfiable", response.reason)
+        # aiohttp >= newer versions shortened the reason per RFC 9110 ("Range"
+        # instead of "Requested Range"); we only care about the 416 class here.
+        self.assertIn("Not Satisfiable", response.reason)
 
     async def test_stream(self) -> None:
         """

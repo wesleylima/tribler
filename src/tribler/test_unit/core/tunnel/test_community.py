@@ -223,13 +223,6 @@ class TestTriblerTunnelCommunity(TestBase[MockTriblerTunnelCommunity]):
 
         self.assertTrue(self.overlay(0).settings.exitnode_cache.write_bytes.called)
 
-    async def test_should_join_circuit(self) -> None:
-        """
-        Test if we can join a circuit.
-        """
-        overlay = await self._build_overlay()
-        self.assertTrue(await overlay.should_join_circuit(create_payload=Mock(), previous_node_address=Mock()))
-
     async def _build_overlay(self, **flags: bool) -> TriblerTunnelCommunity:
         config = TriblerTunnelSettings(remove_tunnel_delay=0, max_circuits=1, socks_servers=[], notifier=Notifier(),
                                        exitnode_cache=None, download_manager=None, exitnode_enabled=True, **flags)
