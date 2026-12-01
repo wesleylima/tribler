@@ -5,20 +5,12 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock, call
 
 from ipv8.community import Community
-from ipv8.messaging.anonymization.tunnel import (
-    CIRCUIT_STATE_CLOSING,
-    CIRCUIT_TYPE_IP_SEEDER,
-    CIRCUIT_TYPE_RP_DOWNLOADER,
-    PEER_FLAG_EXIT_BT,
-    PEER_FLAG_EXIT_IPV8,
-    Circuit,
-)
 from ipv8.messaging.serialization import ADDRESS_TYPE_IPV4
 from ipv8.peer import Peer
 from ipv8.test.base import TestBase
 from ipv8.test.mocking.ipv8 import MockIPv8
 from ipv8.util import succeed
-from ipv8_rust_tunnels import PEER_FLAG_EXIT_BT
+from ipv8_rust_tunnels import PEER_FLAG_EXIT_BT, PEER_FLAG_EXIT_IPV8
 
 from tribler.core.libtorrent.download_manager.download_state import DownloadStatus
 from tribler.core.notifier import Notifier
